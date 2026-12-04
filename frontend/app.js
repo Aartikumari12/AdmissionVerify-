@@ -1,6 +1,7 @@
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
 const API = '/api';
+const IS_STATIC_DEMO = location.hostname.endsWith('github.io') && API === '/api';
 const MAX_FILE_BYTES = 1024 * 1024; // strictly less than 1 MB
 const DOC_TYPES = ['10th Marksheet', '12th Marksheet', 'Transfer Certificate', 'ID Proof'];
 const REJECT_PRESETS = [
@@ -38,7 +39,213 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+async function fileDigestHex(file) {
+  if (crypto?.subtle && file.arrayBuffer) {
+    const buf = await file.arrayBuffer();
+    const hash = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function loadDemoDB() {
+  const key = 'av_demo_db_v1';
+  const saved = localStorage.getItem(key);
+  if (saved) return JSON.parse(saved);
+  const seed = {
+    students: [
+      { id: 'stu_pending_01', appId: 'ADM20261001', name: 'Rahul Sharma', email: 'rahul.sharma@example.com', phone: '+91 98765 11001', course: 'BCA', password: 'student123' },
+      { id: 'stu_pending_02', appId: 'ADM20261002', name: 'Priya Verma', email: 'priya.verma@example.com', phone: '+91 98765 11002', course: 'B.Sc CS', password: 'student123' },
+      { id: 'stu_pending_03', appId: 'ADM20261003', name: 'Aman Kumar', email: 'aman.kumar@example.com', phone: '+91 98765 11003', course: 'B.Com', password: 'student123' }
+    ],
+    documents: [
+      { id: 'doc_pending_01', studentId: 'stu_pending_01', docType: '12th Marksheet', serial: 'CBSE-12-2024-001234', fileName: 'rahul_12th_marksheet.pdf', sha256: 'demo_1', status: 'Pending', verdict: 'Pending', note: '', autoCheck: 'Serial & document type match registry', autoFlag: 'ok' },
+      { id: 'doc_pending_02', studentId: 'stu_pending_02', docType: '10th Marksheet', serial: 'CBSE-10-2023-008812', fileName: 'priya_10th_marksheet.pdf', sha256: 'demo_2', status: 'Pending', verdict: 'Pending', note: '', autoCheck: 'Serial & document type match registry', autoFlag: 'ok' },
+      { id: 'doc_pending_03', studentId: 'stu_pending_03', docType: 'Transfer Certificate', serial: 'TC-2024-004519', fileName: 'aman_transfer_certificate.pdf', sha256: 'demo_3', status: 'Pending', verdict: 'Pending', note: '', autoCheck: 'Serial NOT found in registry (possible fake)', autoFlag: 'warning' }
+    ],
+    registry: [
+      { serial: 'CBSE-12-2024-001234', docType: '12th Marksheet', holderName: 'Rahul Sharma', issuer: 'CBSE' },
+      { serial: 'CBSE-10-2022-004321', docType: '10th Marksheet', holderName: 'Rahul Sharma', issuer: 'CBSE' },
+      { serial: 'CBSE-10-2023-008812', docType: '10th Marksheet', holderName: 'Priya Verma', issuer: 'CBSE' }
+    ]
+  };
+  localStorage.setItem(key, JSON.stringify(seed));
+  return seed;
+}
+
+function saveDemoDB(db) {
+  localStorage.setItem('av_demo_db_v1', JSON.stringify(db));
+}
+
+function demoComputeStatus(docs) {
+  if (!docs.length) return 'Received';
+  if (docs.some(d => d.status === 'Rejected')) return 'Needs Resubmission';
+  if (docs.every(d => d.status === 'Verified')) return 'Verified';
+  return 'Pending Review';
+}
+
+function demoAnalyze({ db, student, docType, serial, fileName, sha256, excludeDocId = null }) {
+  const issues = [];
+  let severity = 'ok';
+  const escalate = (lvl) => {
+    if (lvl === 'wrong') severity = 'wrong';
+    else if (lvl === 'warning' && severity === 'ok') severity = 'warning';
+  };
+  const cleanSerial = (serial || '').trim();
+  const otherDocs = db.documents.filter(d => d.id !== excludeDocId);
+  const myOther = otherDocs.filter(d => d.studentId === student.id);
+  const sameHashOther = myOther.find(d => d.sha256 === sha256 && d.docType !== docType);
+  if (sameHashOther) { issues.push(`Same file already uploaded under "${sameHashOther.docType}"`); escalate('wrong'); }
+  const sameHashRej = myOther.find(d => d.sha256 === sha256 && d.status === 'Rejected');
+  if (sameHashRej) { issues.push('This exact file was previously rejected — upload a corrected document'); escalate('wrong'); }
+  let autoCheck = 'Serial matches registry';
+  if (!cleanSerial) {
+    autoCheck = 'No serial given';
+    issues.push('No serial number provided');
+    escalate('warning');
+  } else {
+    const entry = db.registry.find(r => r.serial.toLowerCase() === cleanSerial.toLowerCase());
+    if (!entry) {
+      autoCheck = 'Serial NOT found in registry (possible fake)';
+      issues.push(autoCheck);
+      escalate('warning');
+    } else {
+      const typeMismatch = entry.docType.trim().toLowerCase() !== docType.trim().toLowerCase();
+      const nameMismatch = entry.holderName.trim().toLowerCase() !== student.name.trim().toLowerCase();
+      if (typeMismatch) { issues.push(`Wrong document type: serial belongs to "${entry.docType}", not "${docType}"`); escalate('wrong'); }
+      if (nameMismatch) { issues.push(`Name mismatch: registry holder is "${entry.holderName}"`); escalate('wrong'); }
+      autoCheck = typeMismatch && nameMismatch ? `Wrong doc type (${entry.docType}) & name mismatch (${entry.holderName})`
+        : typeMismatch ? `Wrong document type: serial is for ${entry.docType}`
+        : nameMismatch ? `Serial found but name mismatch (${entry.holderName})`
+        : issues.length ? issues[0] : 'Serial & document type match registry';
+    }
+  }
+  if (severity === 'wrong' && (!cleanSerial || autoCheck === 'Serial matches registry')) autoCheck = issues[0] || 'Possible wrong document';
+  return { autoCheck, autoFlag: severity, issues };
+}
+
+async function demoApi(path, opts = {}) {
+  const db = loadDemoDB();
+  const method = (opts.method || 'GET').toUpperCase();
+  const [pathname, qs] = path.split('?');
+  const body = opts.body instanceof FormData ? opts.body : (opts.body || {});
+  const demoToken = store.t || '';
+  const uid = () => Math.random().toString(16).slice(2, 10) + Date.now().toString(16).slice(-4);
+
+  if (pathname.startsWith('/verify/')) {
+    const serial = decodeURIComponent(pathname.slice('/verify/'.length)).trim();
+    const expectedType = new URLSearchParams(qs || '').get('docType') || '';
+    const r = db.registry.find(x => x.serial.toLowerCase() === serial.toLowerCase());
+    if (!r) return { valid: false, result: 'FAKE / NOT FOUND', message: 'This serial number is not in the registry.' };
+    if (expectedType && r.docType.toLowerCase() !== expectedType.toLowerCase()) {
+      return { valid: false, wrongDocType: true, result: 'WRONG DOCUMENT TYPE', message: `Serial belongs to "${r.docType}", not "${expectedType}".`, docType: r.docType, holderName: r.holderName, issuer: r.issuer };
+    }
+    return { valid: true, result: 'REAL', docType: r.docType, holderName: r.holderName, issuer: r.issuer };
+  }
+  if (pathname.startsWith('/track/')) {
+    const q = decodeURIComponent(pathname.slice('/track/'.length)).trim().toLowerCase();
+    const s = db.students.find(x => x.appId.toLowerCase() === q || x.email.toLowerCase() === q);
+    if (!s) throw new Error('No application found');
+    const docs = db.documents.filter(d => d.studentId === s.id);
+    return { appId: s.appId, name: s.name, status: demoComputeStatus(docs), documents: docs.map(d => ({ docType: d.docType, status: d.status, note: d.note, autoFlag: d.autoFlag || 'ok' })) };
+  }
+  if (pathname === '/student/register' && method === 'POST') {
+    const { name, email, phone, course, password } = body;
+    if (!name || !email || !password || password.length < 6) throw new Error('Name, email and password (min 6) required');
+    if (db.students.some(s => s.email.toLowerCase() === email.trim().toLowerCase())) throw new Error('Email already registered');
+    const s = { id: uid(), appId: 'ADM' + new Date().getFullYear() + Math.floor(1000 + Math.random() * 9000), name: name.trim(), email: email.trim(), phone: (phone || '').trim(), course: (course || '').trim(), password };
+    db.students.push(s);
+    saveDemoDB(db);
+    return { message: 'Registered', appId: s.appId };
+  }
+  if (pathname === '/student/login' && method === 'POST') {
+    const s = db.students.find(x => x.email.toLowerCase() === (body.email || '').trim().toLowerCase());
+    if (!s || s.password !== (body.password || '')) throw new Error('Invalid email or password');
+    return { token: 'demo-stu:' + s.id };
+  }
+  if (pathname === '/student/me') {
+    const id = demoToken.replace('demo-stu:', '');
+    const s = db.students.find(x => x.id === id);
+    if (!s) { store.clear(); renderNav(); throw new Error('Please login again'); }
+    const documents = db.documents.filter(d => d.studentId === s.id);
+    return { ...s, status: demoComputeStatus(documents), documents };
+  }
+  if ((pathname === '/student/upload' && method === 'POST') || (pathname.startsWith('/student/documents/') && method === 'PUT')) {
+    const id = demoToken.replace('demo-stu:', '');
+    const student = db.students.find(x => x.id === id);
+    if (!student) throw new Error('Please login again');
+    const file = body.get('file');
+    const err = validateClientFile(file);
+    if (err) throw new Error(err);
+    const docType = (body.get('docType') || '').trim();
+    const serial = (body.get('serial') || '').trim();
+    const sha256 = await fileDigestHex(file);
+    const replaceId = method === 'PUT' ? pathname.slice('/student/documents/'.length) : '';
+    const existing = replaceId ? db.documents.find(d => d.id === replaceId && d.studentId === student.id) : null;
+    if (!replaceId) {
+      const dup = db.documents.find(d => d.studentId === student.id && d.docType === docType && d.sha256 === sha256);
+      if (dup) throw new Error(dup.status === 'Rejected' ? 'You already uploaded this rejected file. Please upload a corrected document.' : `You have already uploaded this exact file for ${docType}.`);
+    } else if (existing?.status === 'Rejected' && existing.sha256 === sha256) {
+      throw new Error('This is the exact same rejected file. Please upload a corrected document.');
+    }
+    const analysis = demoAnalyze({ db, student, docType, serial, fileName: file.name, sha256, excludeDocId: existing?.id || null });
+    if (existing) {
+      Object.assign(existing, { docType, serial, fileName: file.name, sha256, status: 'Pending', verdict: 'Pending', note: '', ...analysis });
+      saveDemoDB(db);
+      return { message: 'Document replaced', ...analysis, document: existing };
+    }
+    const doc = { id: uid(), studentId: student.id, docType, serial, fileName: file.name, sha256, status: 'Pending', verdict: 'Pending', note: '', ...analysis };
+    db.documents.push(doc);
+    saveDemoDB(db);
+    return { message: 'Uploaded', ...analysis, document: doc };
+  }
+  if (pathname.startsWith('/student/documents/') && method === 'DELETE') {
+    const stuId = demoToken.replace('demo-stu:', '');
+    const docId = pathname.slice('/student/documents/'.length);
+    const idx = db.documents.findIndex(d => d.id === docId && d.studentId === stuId);
+    if (idx === -1) throw new Error('Document not found');
+    if (db.documents[idx].status === 'Verified') throw new Error('Verified documents cannot be deleted');
+    db.documents.splice(idx, 1);
+    saveDemoDB(db);
+    return { message: 'Document removed' };
+  }
+  if (pathname === '/admin/login' && method === 'POST') {
+    if ((body.username || '').trim() !== 'admin' || (body.password || '') !== 'admin123') throw new Error('Invalid credentials');
+    return { token: 'demo-admin' };
+  }
+  if (demoToken !== 'demo-admin') { store.clear(); renderNav(); throw new Error('Please login again'); }
+  if (pathname === '/admin/applications') {
+    return db.students.map(s => {
+      const documents = db.documents.filter(d => d.studentId === s.id);
+      return { ...s, status: demoComputeStatus(documents), documents };
+    });
+  }
+  if (pathname.startsWith('/admin/documents/') && method === 'PATCH') {
+    const docId = pathname.slice('/admin/documents/'.length);
+    const resolved = body.status || (body.verdict === 'Right' ? 'Verified' : body.verdict === 'Wrong' ? 'Rejected' : 'Pending');
+    const cleanNote = (body.note || '').trim();
+    if (resolved === 'Rejected' && !cleanNote) throw new Error('Please provide a rejection reason for the student');
+    const d = db.documents.find(x => x.id === docId);
+    if (!d) throw new Error('Not found');
+    d.status = resolved;
+    d.verdict = resolved === 'Verified' ? 'Right' : resolved === 'Rejected' ? 'Wrong' : 'Pending';
+    d.note = cleanNote;
+    saveDemoDB(db);
+    return { message: 'Updated', status: d.status, verdict: d.verdict };
+  }
+  if (pathname === '/admin/registry' && method === 'GET') return db.registry;
+  if (pathname === '/admin/registry' && method === 'POST') {
+    if (!body.serial || !body.docType || !body.holderName) throw new Error('serial, docType, holderName required');
+    if (db.registry.some(r => r.serial.toLowerCase() === body.serial.trim().toLowerCase())) throw new Error('Serial already exists');
+    db.registry.push({ serial: body.serial.trim(), docType: body.docType.trim(), holderName: body.holderName.trim(), issuer: (body.issuer || '').trim() });
+    saveDemoDB(db);
+    return { message: 'Added' };
+  }
+  throw new Error('Endpoint unavailable in static preview');
+}
+
 async function api(path, opts = {}) {
+  if (IS_STATIC_DEMO) return demoApi(path, opts);
   const headers = opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
   if (store.t) headers.Authorization = 'Bearer ' + store.t;
   const res = await fetch(API + path, {
@@ -138,6 +345,22 @@ if (previewDialog) {
 
 async function openPreviewModal(docId, docMeta) {
   try {
+    if (IS_STATIC_DEMO) {
+      $('#previewTitle').textContent = `${docMeta.docType} — ${docMeta.fileName}`;
+      $('#previewMeta').textContent = `Applicant: ${docMeta.studentName} | Serial: ${docMeta.serial || 'Not provided'}`;
+      $('#previewNewTab').classList.add('d-none');
+      $('#previewBody').innerHTML = `<div class="surface-card p-4 text-start w-100" style="max-inline-size:540px">
+        <div class="small text-uppercase fw-bold text-primary mb-1">AdmissionVerify Static Preview</div>
+        <h2 class="h5 fw-bold mb-3">${esc(docMeta.docType)}</h2>
+        <div class="small text-secondary mb-1">Applicant: <b class="text-dark">${esc(docMeta.studentName)}</b></div>
+        <div class="small text-secondary mb-1">File Name: <b class="text-dark">${esc(docMeta.fileName)}</b></div>
+        <div class="small text-secondary mb-3">Serial: <b class="mono text-dark">${esc(docMeta.serial || 'Not provided')}</b></div>
+        <div class="alert alert-info small mb-0">Live binary PDF/Image streaming requires the Node.js backend server; GitHub Pages runs in interactive demo mode.</div>
+      </div>`;
+      previewDialog.showModal();
+      return;
+    }
+    $('#previewNewTab').classList.remove('d-none');
     const res = await fetch(API + '/admin/file/' + docId, {
       headers: { Authorization: 'Bearer ' + store.t }
     });
