@@ -1,0 +1,7 @@
+node_modules/
+backend/node_modules/
+backend/uploads/
+backend/db.json
+.env
+.DS_Store
+Thumbs.db
