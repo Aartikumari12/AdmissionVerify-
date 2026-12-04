@@ -16,6 +16,7 @@ const UPLOAD_DIR = path.join(__dirname, 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const ALLOWED_DOC_TYPES = ['10th Marksheet', '12th Marksheet', 'Transfer Certificate', 'ID Proof'];
+const MAX_FILE_BYTES = 1024 * 1024; // strictly less than 1 MB
 const ALLOWED_MIME_EXT = {
   'application/pdf': ['.pdf'],
   'image/jpeg': ['.jpg', '.jpeg'],
@@ -63,6 +64,9 @@ function validateUploadedFile(file) {
   const buf = fs.readFileSync(file.path);
   if (!buf.length) {
     return { ok: false, error: 'Uploaded file is empty (0 bytes)' };
+  }
+  if (buf.length >= MAX_FILE_BYTES) {
+    return { ok: false, error: 'File too large (must be less than 1 MB)' };
   }
   const isPdf = buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
   const isPng = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
@@ -198,7 +202,7 @@ const upload = multer({
     destination: UPLOAD_DIR,
     filename: (req, file, cb) => cb(null, Date.now() + '-' + uid() + path.extname(file.originalname))
   }),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: MAX_FILE_BYTES - 1 },
   fileFilter: (req, file, cb) =>
     ALLOWED_MIME_EXT[file.mimetype] ? cb(null, true) : cb(new Error('Only PDF/JPG/PNG allowed'))
 });
@@ -323,6 +327,7 @@ app.post('/api/student/upload', auth('student'), upload.single('file'), (req, re
       storedName: req.file.filename,
       sha256: fileCheck.sha256,
       status: 'Pending',
+      verdict: 'Pending',
       note: '',
       autoCheck: analysis.autoCheck,
       autoFlag: analysis.autoFlag,
@@ -342,6 +347,7 @@ app.post('/api/student/upload', auth('student'), upload.single('file'), (req, re
     storedName: req.file.filename,
     sha256: fileCheck.sha256,
     status: 'Pending',
+    verdict: 'Pending',
     note: '',
     autoCheck: analysis.autoCheck,
     autoFlag: analysis.autoFlag,
@@ -409,6 +415,7 @@ app.put('/api/student/documents/:id', auth('student'), upload.single('file'), (r
     storedName: req.file.filename,
     sha256: fileCheck.sha256,
     status: 'Pending',
+    verdict: 'Pending',
     note: '',
     autoCheck: analysis.autoCheck,
     autoFlag: analysis.autoFlag,
@@ -466,7 +473,8 @@ app.get('/api/verify/:serial', (req, res) => {
 // ---------- admin ----------
 app.post('/api/admin/login', (req, res) => {
   const db = loadDB();
-  const a = db.admins.find(x => x.username === req.body.username);
+  const username = (req.body.username || '').trim();
+  const a = db.admins.find(x => x.username === username);
   if (!a || !bcrypt.compareSync(req.body.password || '', a.password)) return res.status(401).json({ error: 'Invalid credentials' });
   res.json({ token: jwt.sign({ role: 'admin', u: a.username }, SECRET, { expiresIn: '8h' }) });
 });
@@ -485,19 +493,21 @@ app.get('/api/admin/file/:docId', auth('admin'), (req, res) => {
 });
 
 app.patch('/api/admin/documents/:id', auth('admin'), (req, res) => {
-  const { status, note } = req.body;
-  if (!['Verified', 'Rejected', 'Pending'].includes(status)) return res.status(400).json({ error: 'Bad status' });
+  const { status, verdict, note } = req.body;
+  const resolvedStatus = status || (verdict === 'Right' ? 'Verified' : verdict === 'Wrong' ? 'Rejected' : verdict === 'Pending' ? 'Pending' : '');
+  if (!['Verified', 'Rejected', 'Pending'].includes(resolvedStatus)) return res.status(400).json({ error: 'Bad status' });
   const cleanNote = (note || '').trim();
-  if (status === 'Rejected' && !cleanNote) {
+  if (resolvedStatus === 'Rejected' && !cleanNote) {
     return res.status(400).json({ error: 'Please provide a rejection reason for the student' });
   }
   const db = loadDB();
   const d = db.documents.find(x => x.id === req.params.id);
   if (!d) return res.status(404).json({ error: 'Not found' });
-  d.status = status;
+  d.status = resolvedStatus;
+  d.verdict = resolvedStatus === 'Verified' ? 'Right' : resolvedStatus === 'Rejected' ? 'Wrong' : 'Pending';
   d.note = cleanNote;
   saveDB(db);
-  res.json({ message: 'Updated' });
+  res.json({ message: 'Updated', status: d.status, verdict: d.verdict });
 });
 
 app.get('/api/admin/registry', auth('admin'), (req, res) => res.json(loadDB().registry));
@@ -513,7 +523,7 @@ app.post('/api/admin/registry', auth('admin'), (req, res) => {
 
 app.use((err, req, res, next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(400).json({ error: 'File too large (maximum 5 MB allowed)' });
+    return res.status(400).json({ error: 'File too large (must be less than 1 MB)' });
   }
   res.status(400).json({ error: err.message || 'Request error' });
 });

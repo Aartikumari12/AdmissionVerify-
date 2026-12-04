@@ -1,6 +1,7 @@
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
 const API = '/api';
+const MAX_FILE_BYTES = 1024 * 1024; // strictly less than 1 MB
 const DOC_TYPES = ['10th Marksheet', '12th Marksheet', 'Transfer Certificate', 'ID Proof'];
 const REJECT_PRESETS = [
   'Wrong document type uploaded',
@@ -41,6 +42,7 @@ async function api(path, opts = {}) {
   const headers = opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
   if (store.t) headers.Authorization = 'Bearer ' + store.t;
   const res = await fetch(API + path, {
+    cache: 'no-store',
     ...opts,
     headers: { ...headers, ...(opts.headers || {}) },
     body: opts.body && !(opts.body instanceof FormData) ? JSON.stringify(opts.body) : opts.body
@@ -75,7 +77,7 @@ function validateClientFile(file) {
   if (!file) return 'Please choose a file.';
   if (!/\.(pdf|jpe?g|png)$/i.test(file.name)) return 'Invalid file type. Only PDF, JPG, and PNG files are allowed.';
   if (file.size === 0) return 'Selected file is empty (0 bytes).';
-  if (file.size > 5 * 1024 * 1024) return 'File is too large (maximum 5 MB allowed).';
+  if (file.size >= MAX_FILE_BYTES) return 'File is too large (must be less than 1 MB).';
   return null;
 }
 
@@ -176,6 +178,7 @@ const views = {
           <p class="lead text-white-50 mb-4">Paperless, tamper-resistant document submission with automated serial-registry checks, wrong-document prevention, and instant provisional admission slips.</p>
           <div class="d-flex flex-wrap gap-2">
             <a href="#/student-register" class="btn btn-light btn-lg px-4"><i class="bi bi-person-plus me-2" aria-hidden="true"></i>Start Application</a>
+            <a href="#/upload" class="btn btn-primary btn-lg px-4 border border-light-subtle"><i class="bi bi-cloud-arrow-up me-2" aria-hidden="true"></i>Upload Document</a>
             <a href="#/verify" class="btn btn-outline-light btn-lg px-4"><i class="bi bi-qr-code-scan me-2" aria-hidden="true"></i>Verify Serial</a>
             <a href="#/track" class="btn btn-outline-light btn-lg px-4"><i class="bi bi-search me-2" aria-hidden="true"></i>Track Status</a>
           </div>
@@ -219,7 +222,7 @@ const views = {
   '/features': () => {
     const f = [
       ['bi-person-badge', 'Student Registration', 'Generates a unique Application ID (e.g. ADM2026xxxx) with secure bcrypt password hashing.'],
-      ['bi-cloud-arrow-up', 'Validated File Upload', 'Supports PDF, JPG, and PNG up to 5 MB with server-side magic-byte integrity verification.'],
+      ['bi-cloud-arrow-up', 'Validated File Upload', 'Supports PDF, JPG, and PNG under 1 MB with server-side magic-byte integrity verification.'],
       ['bi-shield-exclamation', 'Wrong-Document Guard', 'Detects wrong document types, holder-name mismatches, duplicate files, and re-submitted rejected files.'],
       ['bi-patch-check', 'Serial-No Verification', 'Cross-checks certificate serial numbers against the board/college registry in real time.'],
       ['bi-layout-text-sidebar', 'Admin Review Console', 'Inline document preview modal, status filters, and quick wrong-document rejection presets.'],
@@ -360,6 +363,7 @@ const views = {
   '/admin-login': () => loginForm('Admin Verification Portal', 'Authorized admission officers only.', 'al', 'username', 'Admin Username', 'text', 'username', 'current-password', 'Demo credentials: <span class="mono">admin</span> / <span class="mono">admin123</span>'),
 
   '/dashboard': () => `<div id="dash"><div class="surface-card p-5 text-center text-secondary">Loading your application dashboard…</div></div>`,
+  '/upload': () => `<div class="surface-card p-5 text-center text-secondary">Opening document upload…</div>`,
   '/admin': () => `<div id="adm"><div class="surface-card p-5 text-center text-secondary">Loading admin verification console…</div></div>`
 };
 
@@ -522,6 +526,15 @@ const after = {
     };
   },
 
+  '/upload': () => {
+    if (store.t && store.role === 'student') {
+      location.hash = '#/dashboard';
+      return;
+    }
+    toast('Please sign in as a student to upload documents');
+    location.hash = '#/student-login';
+  },
+
   '/dashboard': async () => {
     if (store.role !== 'student') return (location.hash = '#/student-login');
     try {
@@ -565,25 +578,28 @@ const after = {
             <button type="button" id="cancelReplace" class="btn btn-sm btn-outline-secondary d-none">Cancel Replace</button>
           </div>
           <div id="ufAlert"></div>
-          <form id="uf" class="row g-3">
-            <div class="col-md-4">
+          <form id="uf" class="row g-3" novalidate>
+            <div class="col-md-6">
               <label for="ufDocType" class="form-label">Document Type <span class="text-danger">*</span></label>
               <select class="form-select" name="docType" id="ufDocType">${DOC_TYPES.map(t => `<option>${t}</option>`).join('')}</select>
             </div>
-            <div class="col-md-4">
+            <div class="col-md-6">
               <label for="ufSerial" class="form-label">Certificate / Serial Number</label>
               <input class="form-control mono" name="serial" id="ufSerial" placeholder="e.g. CBSE-12-2024-001234" autocomplete="off" spellcheck="false">
             </div>
-            <div class="col-md-4 d-flex align-items-end">
-              <button type="submit" class="btn btn-primary w-100" id="ufBtn"><i class="bi bi-cloud-arrow-up me-1" aria-hidden="true"></i>Upload Document</button>
-            </div>
             <div class="col-12">
-              <label for="ufFile" id="dropzone" class="dropzone w-100">
-                <input class="dropzone-input" type="file" name="file" id="ufFile" accept=".pdf,.jpg,.jpeg,.png" required>
+              <div id="dropzone" class="dropzone w-100">
+                <input class="dropzone-input" type="file" name="file" id="ufFile" accept=".pdf,.jpg,.jpeg,.png">
                 <i class="bi bi-file-earmark-arrow-up fs-3 text-primary d-block mb-1" aria-hidden="true"></i>
-                <span class="fw-semibold d-block" id="dropzoneLabel">Click to choose or drag &amp; drop a PDF, JPG, or PNG file (max 5 MB)</span>
-                <small class="text-secondary">Automatic checks verify file format, duplicate uploads, and registry serial details.</small>
-              </label>
+                <span class="fw-semibold d-block" id="dropzoneLabel">Choose or drag &amp; drop a PDF, JPG, or PNG file (less than 1 MB)</span>
+                <small class="text-secondary d-block mb-2">Automatic checks verify file format, size (&lt; 1 MB), duplicate uploads, and registry serial details.</small>
+                <button type="button" id="chooseFileBtn" class="btn btn-outline-primary btn-sm px-3">
+                  <i class="bi bi-folder2-open me-1" aria-hidden="true"></i>Choose File
+                </button>
+              </div>
+            </div>
+            <div class="col-12 d-flex justify-content-end">
+              <button type="submit" class="btn btn-primary px-4" id="ufBtn"><i class="bi bi-cloud-arrow-up me-1" aria-hidden="true"></i>Upload Document</button>
             </div>
           </form>
         </div>
@@ -638,10 +654,27 @@ const after = {
 
       const fileInput = $('#ufFile');
       const dropzone = $('#dropzone');
+      const chooseFileBtn = $('#chooseFileBtn');
       const updateFileLabel = (file) => {
         $('#dropzoneLabel').textContent = file
           ? `Selected: ${file.name} (${formatBytes(file.size)})`
-          : 'Click to choose or drag & drop a PDF, JPG, or PNG file (max 5 MB)';
+          : 'Choose or drag & drop a PDF, JPG, or PNG file (less than 1 MB)';
+        if (file) {
+          const clientErr = validateClientFile(file);
+          if (clientErr) {
+            $('#ufAlert').innerHTML = `<div class="alert alert-danger py-2 mb-3 small">${esc(clientErr)}</div>`;
+            toast(clientErr, 'error');
+          } else if (!replacingId) {
+            $('#ufAlert').innerHTML = '';
+          }
+        }
+      };
+      chooseFileBtn.onclick = (e) => {
+        e.stopPropagation();
+        fileInput.click();
+      };
+      dropzone.onclick = (e) => {
+        if (!e.target.closest('button')) fileInput.click();
       };
       fileInput.onchange = () => updateFileLabel(fileInput.files[0]);
       ['dragenter', 'dragover'].forEach(ev => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.add('is-dragover'); }));
@@ -821,36 +854,61 @@ const after = {
             </td>
             <td data-label="Status">${badge(d.status)}</td>
             <td class="text-end text-nowrap mobile-actions">
-              <button type="button" class="btn btn-sm btn-outline-secondary" data-view="${d.id}" data-vmeta="${esc(JSON.stringify({ docType: d.docType, fileName: d.fileName, studentName: a.name, serial: d.serial }))}"><i class="bi bi-eye me-1" aria-hidden="true"></i>Preview</button>
-              <button type="button" class="btn btn-sm btn-success" data-act="Verified" data-id="${d.id}">Verify</button>
-              <button type="button" class="btn btn-sm btn-danger" data-open-reject="${d.id}">Reject</button>
+              <div class="d-inline-flex align-items-center flex-wrap gap-1 justify-content-end">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-view="${d.id}" data-vmeta="${esc(JSON.stringify({ docType: d.docType, fileName: d.fileName, studentName: a.name, serial: d.serial }))}"><i class="bi bi-eye me-1" aria-hidden="true"></i>Preview</button>
+                <label for="verdict-${d.id}" class="visually-hidden">Select Right or Wrong for ${esc(d.docType)}</label>
+                <select id="verdict-${d.id}" class="form-select form-select-sm w-auto ${d.status === 'Verified' ? 'border-success text-success fw-semibold' : d.status === 'Rejected' ? 'border-danger text-danger fw-semibold' : ''}" data-verdict-select="${d.id}" data-prev="${esc(d.status)}">
+                  <option value="Pending" ${d.status === 'Pending' ? 'selected' : ''}>Select Right / Wrong</option>
+                  <option value="Verified" ${d.status === 'Verified' ? 'selected' : ''}>Right (Verified)</option>
+                  <option value="Rejected" ${d.status === 'Rejected' ? 'selected' : ''}>Wrong (Rejected)</option>
+                </select>
+              </div>
             </td>
           </tr>
           <tr id="rej-row-${d.id}" class="d-none"><td colspan="3" class="bg-light rounded">
             <div class="p-2">
-              <div class="small fw-semibold mb-1">Select wrong-document reason or type a note:</div>
+              <div class="small fw-semibold mb-1">Document marked Wrong — select a reason or type a note:</div>
               <div class="d-flex flex-wrap gap-1 mb-2">${REJECT_PRESETS.map(p => `<button type="button" class="btn btn-sm btn-outline-danger" data-preset="${d.id}" data-msg="${esc(p)}">${esc(p)}</button>`).join('')}</div>
               <div class="d-flex flex-column flex-sm-row gap-2">
                 <label for="rej-note-${d.id}" class="visually-hidden">Rejection reason</label>
-                <input class="form-control form-control-sm" id="rej-note-${d.id}" placeholder="Reason for rejection / wrong document note" value="${esc(d.autoFlag === 'wrong' ? d.autoCheck : '')}">
+                <input class="form-control form-control-sm" id="rej-note-${d.id}" placeholder="Reason why document is wrong" value="${esc(d.note || (d.autoFlag === 'wrong' ? d.autoCheck : ''))}">
                 <div class="d-flex gap-2">
-                  <button type="button" class="btn btn-sm btn-danger flex-fill" data-confirm-reject="${d.id}">Confirm Reject</button>
+                  <button type="button" class="btn btn-sm btn-danger flex-fill" data-confirm-reject="${d.id}">Confirm Wrong</button>
                   <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" data-cancel-reject="${d.id}">Cancel</button>
                 </div>
               </div>
             </div>
-          </td></tr>`).join('') || '<tr><td class="text-secondary small">No documents uploaded yet</td></tr>'}</tbody></table></div>
+          </td></tr>`).join('') || '<tr><td class="text-secondary small">No documents uploaded yet — student must upload a document before it can be verified.</td></tr>'}</tbody></table></div>
         </div>`).join('') || '<div class="alert alert-info mb-0">No matching applications found.</div>';
 
-        document.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
-          try { await api('/admin/documents/' + b.dataset.id, { method: 'PATCH', body: { status: b.dataset.act, note: '' } }); toast('Document verified', 'success'); route(); }
-          catch (err) { toast(err.message, 'error'); }
-        });
-        document.querySelectorAll('[data-open-reject]').forEach(b => b.onclick = () => {
-          $('#rej-row-' + b.dataset.openReject).classList.toggle('d-none');
+        document.querySelectorAll('[data-verdict-select]').forEach(sel => sel.onchange = async () => {
+          const id = sel.dataset.verdictSelect;
+          const next = sel.value;
+          const rejRow = $('#rej-row-' + id);
+          if (next === 'Rejected') {
+            rejRow.classList.remove('d-none');
+            const noteInput = $('#rej-note-' + id);
+            if (noteInput) noteInput.focus();
+            return;
+          }
+          rejRow.classList.add('d-none');
+          try {
+            await api('/admin/documents/' + id, {
+              method: 'PATCH',
+              body: { status: next, verdict: next === 'Verified' ? 'Right' : 'Pending', note: '' }
+            });
+            toast(next === 'Verified' ? 'Document marked Right (Verified)' : 'Document set to Pending', 'success');
+            route();
+          } catch (err) {
+            sel.value = sel.dataset.prev || 'Pending';
+            toast(err.message, 'error');
+          }
         });
         document.querySelectorAll('[data-cancel-reject]').forEach(b => b.onclick = () => {
-          $('#rej-row-' + b.dataset.cancelReject).classList.add('d-none');
+          const id = b.dataset.cancelReject;
+          $('#rej-row-' + id).classList.add('d-none');
+          const sel = $('#verdict-' + id);
+          if (sel) sel.value = sel.dataset.prev || 'Pending';
         });
         document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
           $('#rej-note-' + b.dataset.preset).value = b.dataset.msg;
@@ -858,10 +916,10 @@ const after = {
         document.querySelectorAll('[data-confirm-reject]').forEach(b => b.onclick = async () => {
           const id = b.dataset.confirmReject;
           const note = ($('#rej-note-' + id).value || '').trim();
-          if (!note) return toast('Please choose or enter a rejection reason', 'error');
+          if (!note) return toast('Please choose or enter a reason why document is wrong', 'error');
           try {
-            await api('/admin/documents/' + id, { method: 'PATCH', body: { status: 'Rejected', note } });
-            toast('Document rejected with note', 'success');
+            await api('/admin/documents/' + id, { method: 'PATCH', body: { status: 'Rejected', verdict: 'Wrong', note } });
+            toast('Document marked Wrong (Rejected)', 'success');
             route();
           } catch (err) { toast(err.message, 'error'); }
         });

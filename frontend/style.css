@@ -218,8 +218,16 @@ a:focus-visible {
   border-radius: 8px;
 }
 
+.form-select-sm,
+.form-control-sm {
+  min-block-size: 32px;
+  font-size: 0.875rem;
+  border-radius: 8px;
+}
+
 /* Dropzone */
 .dropzone {
+  position: relative;
   border: 2px dashed #cbd5e1;
   border-radius: 14px;
   background: #f8fafc;
@@ -525,7 +533,9 @@ a:focus-visible {
   .btn:not(.btn-sm) {
     min-block-size: 48px;
   }
-  .btn-sm {
+  .btn-sm,
+  .form-select-sm,
+  .form-control-sm {
     min-block-size: 38px;
   }
 }
